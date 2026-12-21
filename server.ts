@@ -111,6 +111,19 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
+  // Ensure malformed JSON request bodies always return clean JSON instead of HTML
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Invalid request format. Please refresh the page and try again.' });
+      return;
+    }
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+      res.status(400).json({ error: 'Invalid request format. Please refresh the page and try again.' });
+      return;
+    }
+    next(err);
+  });
+
   // --- Health check ---
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok' });
@@ -119,28 +132,42 @@ async function startServer() {
   // --- Auth routes ---
   app.post('/api/auth/signup', async (req, res) => {
     try {
-      const fullName = String(req.body?.full_name ?? '').trim();
-      const email = String(req.body?.email ?? '').trim().toLowerCase();
-      const password = String(req.body?.password ?? '');
-      const semesterLabel = String(req.body?.semester_label ?? DEFAULT_TERM_META.semester_label).trim();
-      const sectionLabel = String(req.body?.section_label ?? DEFAULT_TERM_META.section_label).trim();
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const fullName = String(body.full_name ?? '').trim().replace(/\s+/g, ' ');
+      const email = String(body.email ?? '').trim().toLowerCase();
+      const password = String(body.password ?? '');
+      const semesterLabel = String(body.semester_label ?? DEFAULT_TERM_META.semester_label).trim().slice(0, 100);
+      const sectionLabel = String(body.section_label ?? DEFAULT_TERM_META.section_label).trim().slice(0, 100);
 
       if (fullName.length < 2 || fullName.length > 100) {
-        res.status(400).json({ error: 'Please enter your full name (2–100 characters).' });
+        res.status(400).json({
+          error: 'Please enter your full name (2–100 characters).',
+          field: 'full_name',
+        });
         return;
       }
-      if (!EMAIL_RE.test(email)) {
-        res.status(400).json({ error: 'Please enter a valid email address.' });
+      if (!EMAIL_RE.test(email) || email.length > 254) {
+        res.status(400).json({
+          error: 'Please enter a valid email address (for example, name@college.edu).',
+          field: 'email',
+        });
         return;
       }
       if (password.length < 6 || password.length > 128) {
-        res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+        res.status(400).json({
+          error: 'Password must be between 6 and 128 characters long.',
+          field: 'password',
+        });
         return;
       }
 
       const existing = db.prepare(`SELECT id FROM users WHERE email = ?`).get(email);
       if (existing) {
-        res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+        res.status(409).json({
+          error: 'An account with this email already exists. Please sign in instead.',
+          code: 'EMAIL_EXISTS',
+          field: 'email',
+        });
         return;
       }
 
@@ -167,20 +194,36 @@ async function startServer() {
       res.status(201).json({ token, ...workspace });
     } catch (err: unknown) {
       if (err instanceof Error && /UNIQUE constraint failed/i.test(err.message)) {
-        res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+        res.status(409).json({
+          error: 'An account with this email already exists. Please sign in instead.',
+          code: 'EMAIL_EXISTS',
+          field: 'email',
+        });
         return;
       }
+      console.error('Signup error:', err);
       res.status(500).json({ error: 'Unable to create account right now. Please try again.' });
     }
   });
 
   app.post('/api/auth/login', async (req, res) => {
     try {
-      const email = String(req.body?.email ?? '').trim().toLowerCase();
-      const password = String(req.body?.password ?? '');
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const email = String(body.email ?? '').trim().toLowerCase();
+      const password = String(body.password ?? '');
 
-      if (!EMAIL_RE.test(email) || !password) {
-        res.status(400).json({ error: 'Enter both your email address and password.' });
+      if (!EMAIL_RE.test(email)) {
+        res.status(400).json({
+          error: 'Please enter a valid email address.',
+          field: 'email',
+        });
+        return;
+      }
+      if (!password) {
+        res.status(400).json({
+          error: 'Please enter your password.',
+          field: 'password',
+        });
         return;
       }
 
@@ -189,14 +232,15 @@ async function startServer() {
         .get(email) as { id: number; password_hash: string; password_salt: string } | undefined;
 
       if (!userRow || !(await verifyPassword(password, userRow.password_hash, userRow.password_salt))) {
-        res.status(401).json({ error: 'Invalid email or password.' });
+        res.status(401).json({ error: 'Invalid email or password. Please check your details and try again.' });
         return;
       }
 
       const token = createSession(userRow.id);
       const workspace = getWorkspacePayload(userRow.id);
       res.json({ token, ...workspace });
-    } catch {
+    } catch (err) {
+      console.error('Login error:', err);
       res.status(500).json({ error: 'Unable to sign in right now. Please try again.' });
     }
   });
@@ -894,6 +938,11 @@ async function startServer() {
     res.send(lines.join('\r\n'));
   });
 
+  // --- Unknown API route fallback (always JSON, never SPA HTML) ---
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   // --- Frontend Serving ---
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -902,7 +951,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
+    const distPath = path.resolve(import.meta.dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

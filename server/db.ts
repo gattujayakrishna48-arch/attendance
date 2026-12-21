@@ -2,7 +2,8 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 
-const dataDir = path.resolve(process.cwd(), 'data');
+const projectRoot = path.resolve(import.meta.dirname, '..');
+const dataDir = path.join(projectRoot, 'data');
 if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
@@ -18,7 +19,7 @@ db.pragma('foreign_keys = ON');
 db.pragma('cache_size = -16000'); // ~16 MB in-memory page cache
 db.pragma('temp_store = MEMORY');
 
-const schemaPath = path.resolve(process.cwd(), 'schema.sql');
+const schemaPath = path.join(projectRoot, 'schema.sql');
 const schemaSql = fs.readFileSync(schemaPath, 'utf-8');
 db.exec(schemaSql);
 

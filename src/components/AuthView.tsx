@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, CalendarCheck2, FileUp, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CalendarCheck2, Eye, EyeOff, FileUp, ShieldCheck } from 'lucide-react';
 import { api, ApiError } from '../api';
 import type { WorkspaceData } from '../types';
 
@@ -7,29 +7,86 @@ interface AuthViewProps {
   onAuthenticated: (token: string, workspace: WorkspaceData) => void;
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+interface FieldErrors {
+  full_name?: string;
+  email?: string;
+  password?: string;
+}
+
 export default function AuthView({ onAuthenticated }: AuthViewProps) {
   const [mode, setMode] = useState<'login' | 'signup'>('signup');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [semesterLabel, setSemesterLabel] = useState('2026-27 Odd Semester');
   const [sectionLabel, setSectionLabel] = useState('II B.Tech I Semester (Section-1)');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+
+  function switchMode(nextMode: 'login' | 'signup') {
+    setMode(nextMode);
+    setError(null);
+    setErrorCode(null);
+    setFieldErrors({});
+  }
+
+  function validate(): boolean {
+    const next: FieldErrors = {};
+    const trimmedName = fullName.trim().replace(/\s+/g, ' ');
+    const trimmedEmail = email.trim().toLowerCase();
+
+    if (mode === 'signup') {
+      if (trimmedName.length < 2) {
+        next.full_name = 'Enter your full name (at least 2 characters).';
+      } else if (trimmedName.length > 100) {
+        next.full_name = 'Full name must be 100 characters or fewer.';
+      }
+    }
+
+    if (!EMAIL_RE.test(trimmedEmail)) {
+      next.email = 'Enter a valid email address (for example, name@college.edu).';
+    }
+
+    if (mode === 'signup') {
+      if (password.length < 6) {
+        next.password = 'Password must be at least 6 characters long.';
+      } else if (password.length > 128) {
+        next.password = 'Password must be 128 characters or fewer.';
+      }
+    } else if (!password) {
+      next.password = 'Enter your password to sign in.';
+    }
+
+    setFieldErrors(next);
+    return Object.keys(next).length === 0;
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setErrorCode(null);
+
+    if (!validate()) {
+      return;
+    }
+
+    const trimmedName = fullName.trim().replace(/\s+/g, ' ');
+    const trimmedEmail = email.trim().toLowerCase();
     setSubmitting(true);
 
     try {
       if (mode === 'signup') {
         const res = await api.signup({
-          full_name: fullName,
-          email,
+          full_name: trimmedName,
+          email: trimmedEmail,
           password,
-          semester_label: semesterLabel,
-          section_label: sectionLabel,
+          semester_label: semesterLabel.trim(),
+          section_label: sectionLabel.trim(),
         });
         onAuthenticated(res.token, {
           user: res.user,
@@ -38,7 +95,7 @@ export default function AuthView({ onAuthenticated }: AuthViewProps) {
           records: res.records,
         });
       } else {
-        const res = await api.login({ email, password });
+        const res = await api.login({ email: trimmedEmail, password });
         onAuthenticated(res.token, {
           user: res.user,
           courses: res.courses,
@@ -48,6 +105,10 @@ export default function AuthView({ onAuthenticated }: AuthViewProps) {
       }
     } catch (err) {
       if (err instanceof ApiError) {
+        if (err.field && (err.field === 'full_name' || err.field === 'email' || err.field === 'password')) {
+          setFieldErrors({ [err.field]: err.message });
+        }
+        setErrorCode(err.code ?? null);
         setError(err.message);
       } else {
         setError('Unable to reach the server. Please try again.');
@@ -133,11 +194,8 @@ export default function AuthView({ onAuthenticated }: AuthViewProps) {
           <div className="flex items-center p-1 bg-slate-100 rounded-lg">
             <button
               type="button"
-              onClick={() => {
-                setMode('signup');
-                setError(null);
-              }}
-              className={`flex-1 py-2 px-4 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              onClick={() => switchMode('signup')}
+              className={`flex-1 py-2 px-4 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 mode === 'signup'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -147,11 +205,8 @@ export default function AuthView({ onAuthenticated }: AuthViewProps) {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setMode('login');
-                setError(null);
-              }}
-              className={`flex-1 py-2 px-4 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              onClick={() => switchMode('login')}
+              className={`flex-1 py-2 px-4 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 mode === 'login'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -175,13 +230,22 @@ export default function AuthView({ onAuthenticated }: AuthViewProps) {
           {error && (
             <div
               role="alert"
-              className="mt-5 px-3.5 py-2.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg"
+              className="mt-5 px-3.5 py-2.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg flex flex-col gap-2"
             >
-              {error}
+              <span>{error}</span>
+              {errorCode === 'EMAIL_EXISTS' && (
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="self-start text-xs font-semibold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+                >
+                  Sign in with this email instead
+                </button>
+              )}
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
             {mode === 'signup' && (
               <div>
                 <label
@@ -193,13 +257,25 @@ export default function AuthView({ onAuthenticated }: AuthViewProps) {
                 <input
                   id="auth-name"
                   type="text"
-                  required
                   autoComplete="name"
+                  aria-invalid={Boolean(fieldErrors.full_name)}
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => {
+                    setFullName(e.target.value);
+                    if (fieldErrors.full_name) {
+                      setFieldErrors((prev) => ({ ...prev, full_name: undefined }));
+                    }
+                  }}
                   placeholder="e.g. Jaya Krishna"
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                    fieldErrors.full_name
+                      ? 'border-red-400 focus:ring-red-500/20 focus:border-red-500'
+                      : 'border-slate-300 focus:ring-indigo-500/30 focus:border-indigo-600'
+                  }`}
                 />
+                {fieldErrors.full_name && (
+                  <p className="mt-1 text-xs text-red-600">{fieldErrors.full_name}</p>
+                )}
               </div>
             )}
 
@@ -213,13 +289,31 @@ export default function AuthView({ onAuthenticated }: AuthViewProps) {
               <input
                 id="auth-email"
                 type="email"
-                required
                 autoComplete="email"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={Boolean(fieldErrors.email)}
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (fieldErrors.email) {
+                    setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                  }
+                  if (errorCode === 'EMAIL_EXISTS') {
+                    setError(null);
+                    setErrorCode(null);
+                  }
+                }}
                 placeholder="student@college.edu"
-                className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
+                className={`w-full h-10 px-3 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                  fieldErrors.email
+                    ? 'border-red-400 focus:ring-red-500/20 focus:border-red-500'
+                    : 'border-slate-300 focus:ring-indigo-500/30 focus:border-indigo-600'
+                }`}
               />
+              {fieldErrors.email && (
+                <p className="mt-1 text-xs text-red-600">{fieldErrors.email}</p>
+              )}
             </div>
 
             <div>
@@ -229,17 +323,38 @@ export default function AuthView({ onAuthenticated }: AuthViewProps) {
               >
                 Password
               </label>
-              <input
-                id="auth-password"
-                type="password"
-                required
-                minLength={6}
-                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
-              />
+              <div className="relative">
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  aria-invalid={Boolean(fieldErrors.password)}
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (fieldErrors.password) {
+                      setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                    }
+                  }}
+                  placeholder="Minimum 6 characters"
+                  className={`w-full h-10 pl-3 pr-10 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                    fieldErrors.password
+                      ? 'border-red-400 focus:ring-red-500/20 focus:border-red-500'
+                      : 'border-slate-300 focus:ring-indigo-500/30 focus:border-indigo-600'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {fieldErrors.password && (
+                <p className="mt-1 text-xs text-red-600">{fieldErrors.password}</p>
+              )}
             </div>
 
             {mode === 'signup' && (
@@ -294,6 +409,32 @@ export default function AuthView({ onAuthenticated }: AuthViewProps) {
               {!submitting && <ArrowRight className="w-4 h-4" />}
             </button>
           </form>
+
+          <p className="mt-5 text-center text-xs text-slate-500">
+            {mode === 'signup' ? (
+              <>
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                >
+                  Sign in
+                </button>
+              </>
+            ) : (
+              <>
+                Need a new account?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchMode('signup')}
+                  className="font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                >
+                  Create one
+                </button>
+              </>
+            )}
+          </p>
         </div>
       </main>
     </div>

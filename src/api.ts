@@ -2,9 +2,13 @@ import type { AttendanceStatus, DayOfWeek, ParsedTimetable, WorkspaceData } from
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  field?: string;
+  constructor(message: string, status: number, code?: string, field?: string) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.field = field;
   }
 }
 
@@ -21,19 +25,36 @@ async function requestJson<T>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(url, { ...options, headers });
+  } catch {
+    throw new ApiError('Unable to reach the server. Please check your connection and try again.', 0);
+  }
+
   const text = await res.text();
   let data: Record<string, unknown> = {};
-  try {
-    data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  } catch {
-    data = { error: text || 'Unexpected server response.' };
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      const looksLikeHtml = /<!doctype|<html|<head|<body/i.test(text);
+      data = {
+        error: looksLikeHtml
+          ? res.status >= 500
+            ? 'The server is temporarily unavailable. Please try again in a moment.'
+            : `Unable to complete the request (error ${res.status}). Please refresh and try again.`
+          : text.trim().slice(0, 200) || 'Unexpected server response.',
+      };
+    }
   }
 
   if (!res.ok) {
     throw new ApiError(
-      typeof data.error === 'string' ? data.error : `Request failed (${res.status})`,
-      res.status
+      typeof data.error === 'string' ? data.error : `Request failed (${res.status}).`,
+      res.status,
+      typeof data.code === 'string' ? data.code : undefined,
+      typeof data.field === 'string' ? data.field : undefined
     );
   }
   return data as T;
