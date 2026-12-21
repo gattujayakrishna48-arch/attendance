@@ -1,0 +1,6 @@
+{
+  "name": "Cadence — Student Attendance & Timetable Tracker",
+  "description": "Period-aware student attendance tracker with SQLite persistence, target percentage calculators, calendar heatmaps, and anytime photo or PDF timetable import.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
